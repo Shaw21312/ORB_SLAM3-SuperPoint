@@ -18,7 +18,7 @@
 
 #include "MapPoint.h"
 #include "ORBmatcher.h"
-
+#include "SuperPointMatcher.h"
 #include<mutex>
 
 namespace ORB_SLAM3
@@ -379,7 +379,9 @@ void MapPoint::ComputeDistinctiveDescriptors()
         Distances[i][i]=0;
         for(size_t j=i+1;j<N;j++)
         {
-            int distij = ORBmatcher::DescriptorDistance(vDescriptors[i],vDescriptors[j]);
+
+            // int distij = ORBmatcher::DescriptorDistance(vDescriptors[i],vDescriptors[j]);
+            int distij = SuperPointMatcher::DescriptorDistance(vDescriptors[i],vDescriptors[j]);
             Distances[i][j]=distij;
             Distances[j][i]=distij;
         }
