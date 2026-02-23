@@ -757,17 +757,17 @@ bool Frame::PosInGrid(const cv::KeyPoint &kp, int &posX, int &posY)
 
 void Frame::ComputeBoW()
 {
-    // if(mBowVec.empty())
-    // {
-    //     //将cv::Mat mDescriptors==> n * 32 转换成 vector<cv::Mat> vCurrentDesc==>n* (1 * 32)
-    //     vector<cv::Mat> vCurrentDesc = Converter::toDescriptorVector(mDescriptors);
-    //     //计算词袋向量和特征向量，词袋向量用于回环检测，特征向量用于加速特征点匹配
-    //     mpORBvocabulary->transform(vCurrentDesc,mBowVec,mFeatVec,4);
-    //     //std::map<NodeId, std::vector<unsigned int>> FeatureVector;
-    //     //这里FeatureVector类型的含义：
-    //     //map<节点ID, 特征索引数组>
-    //     //每个词典树节点Id下，当前图像有哪些特征属于这个节点。
-    // }
+    if(mBowVec.empty())
+    {
+        //将cv::Mat mDescriptors==> n * 32 转换成 vector<cv::Mat> vCurrentDesc==>n* (1 * 32)
+        vector<cv::Mat> vCurrentDesc = Converter::toDescriptorVector(mDescriptors);
+        //计算词袋向量和特征向量，词袋向量用于回环检测，特征向量用于加速特征点匹配
+        mpORBvocabulary->transform(vCurrentDesc,mBowVec,mFeatVec,4);
+        //std::map<NodeId, std::vector<unsigned int>> FeatureVector;
+        //这里FeatureVector类型的含义：
+        //map<节点ID, 特征索引数组>
+        //每个词典树节点Id下，当前图像有哪些特征属于这个节点。
+    }
 }
 
 void Frame::UndistortKeyPoints()

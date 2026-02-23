@@ -58,14 +58,15 @@ int SuperPointExtractor::operator()(cv::InputArray _image, cv::InputArray _mask,
     if(image.empty())
         return -1;
     // Create grayscale image if necessary
-    cv::Mat grayImage
+    cv::Mat grayImage;
     //如果传入的是原始图像需要转换为灰度图像
     if(image.channels() > 1)
         cv::cvtColor(image, grayImage, cv::COLOR_BGR2GRAY);
     else
         grayImage = image.clone();
     //计算灰度图像金字塔
-    ComputePyramid(grayImage);
+    //这里直接不需要计算图像金字塔
+    //ComputePyramid(grayImage);
 
     // Process base level with SuperPoint
     //将BaseLevel图像转为SuperPoint要求的输入格式Tensor
@@ -94,10 +95,12 @@ int SuperPointExtractor::operator()(cv::InputArray _image, cv::InputArray _mask,
     // Extract descriptors for the selected keypoints
     cv::Mat descriptors = ExtractDescriptors(dense_desc, keypoints);
     descriptors.copyTo(_descriptors);
-
-    cv::drawKeypoints(image,keypoints,image);
-    cv::imshow("Keypoints", image);
-    cv::waitKey(0);  // 等待按键
+    std::cout << "descriptor.rows = " << descriptors.rows << std::endl;
+    std::cout << "descriptor.cols = " << descriptors.cols << std::endl;
+    std::cout << "descriptor.type() = " << descriptors.type() << std::endl;
+    // cv::drawKeypoints(image,keypoints,image);
+    // cv::imshow("Keypoints", image);
+    // cv::waitKey(0);  // 等待按键
     return keypoints.size();
 }
 
@@ -115,59 +118,116 @@ torch::Tensor SuperPointExtractor::PreprocessImage(const cv::Mat& image) {
 
 std::vector<cv::KeyPoint> SuperPointExtractor::ExtractKeypoints(const torch::Tensor& scores, float threshold) {
     std::vector<cv::KeyPoint> keypoints;
-
-    std::cout << "extracting KPoints" << std::endl;
-    std::cout << "scores.dim() = " << scores.dim() << std::endl;
-    std::cout << "scores.sizes() = " << scores.sizes() << std::endl;
-    //转换为4维数组访问器
-    auto scores_acc = scores.accessor<float,4>();
     
-    // Get dimensions
-    int height = scores.size(2);
-    int width = scores.size(3);
-    // std::cout << "这里有问题吗？" << scores.sizes() << std::endl;
-    // Extract keypoints based on confidence threshold
-    //这里将特征点的方向设置为-1(未计算特征点方向)
-    //同时将所有特征点的level都设置为0
-    for(int h = 0; h < height; h++) {
-        for(int w = 0; w < width; w++) {
-            float score = scores_acc[0][0][h][w];
-            if(score > threshold) {
-                keypoints.push_back(
-                    cv::KeyPoint(static_cast<float>(w), 
-                                static_cast<float>(h), 
-                                8.0f, -1, score));
-            }
+    // 1-5步同上...
+    torch::Tensor semi_processed = scores.detach().cpu().squeeze();
+    torch::Tensor dense = torch::exp(semi_processed);
+    dense = dense / (torch::sum(dense, 0, true) + 1e-5);
+    
+    int Hc = semi_processed.size(1);
+    int Wc = semi_processed.size(2);
+    
+    torch::Tensor nodust = dense.index({ 
+        torch::indexing::Slice(0, -1), 
+        torch::indexing::Slice(), 
+        torch::indexing::Slice() 
+    });
+    
+    nodust = nodust.permute({1, 2, 0});
+    torch::Tensor heatmap = torch::reshape(nodust, {Hc, Wc, 8, 8});
+    heatmap = heatmap.permute({0, 2, 1, 3});
+    heatmap = torch::reshape(heatmap, {Hc * 8, Wc * 8});
+    
+    // 获取所有超过阈值的点
+    torch::Tensor mask = (heatmap >= threshold);
+    torch::Tensor indices = torch::nonzero(mask);
+    
+    // 批量提取分数
+    if (indices.size(0) > 0) {
+        torch::Tensor ys = indices.select(1, 1);  // x坐标
+        torch::Tensor xs = indices.select(1, 0);  // y坐标
+        
+        // 使用gather批量提取分数
+        torch::Tensor scores = heatmap.index({xs, ys});
+        
+        // 转换为vector
+        auto scores_acc = scores.accessor<float,1>();
+        auto xs_acc = xs.accessor<int64_t,1>();
+        auto ys_acc = ys.accessor<int64_t,1>();
+        
+        for (int i = 0; i < indices.size(0); i++) {
+            keypoints.push_back(
+                cv::KeyPoint(static_cast<float>(ys_acc[i]),  // 注意：OpenCV是(x,y)
+                            static_cast<float>(xs_acc[i]), 
+                            8.0f, -1, scores_acc[i]));
         }
     }
-
+    
+    std::cout << "Extracted " << keypoints.size() << " keypoints" << std::endl;
     return keypoints;
 }
 
 cv::Mat SuperPointExtractor::ExtractDescriptors(const torch::Tensor& descriptors,
                                               const std::vector<cv::KeyPoint>& keypoints) {
-    //desc_dim是描述子维度
-    const int desc_dim = descriptors.size(1);
-    cv::Mat desc(keypoints.size(), desc_dim, CV_32F);
-
-    std::cout << "extracting Desc" << std::endl;
-    std::cout << "scores.dim() = " << descriptors.dim() << std::endl;
-    std::cout << "scores.sizes() = " << descriptors.sizes() << std::endl;
-
-    auto desc_acc = descriptors.accessor<float,4>();
     
-    for(size_t i = 0; i < keypoints.size(); i++) {
-        const cv::KeyPoint& kp = keypoints[i];
-
-        int x = static_cast<int>(std::round(kp.pt.x));
-        int y = static_cast<int>(std::round(kp.pt.y));
-
-        float* desc_row = desc.ptr<float>(i);
-
-        for(int d = 0; d < desc_dim; d++) {
-            desc_row[d] = desc_acc[0][d][y][x];
+    
+    const int D = descriptors.size(1);           // 描述子维度
+    const int Hc = descriptors.size(2);          // 特征图高度 (H/8)
+    const int Wc = descriptors.size(3);          // 特征图宽度 (W/8)
+    
+    // 从特征图尺寸推断原始图像尺寸（SuperPoint下采样8倍）
+    const int original_H = Hc * 8;
+    const int original_W = Wc * 8;
+    
+    cv::Mat desc(keypoints.size(), D, CV_32F);
+    
+    if (keypoints.empty()) {
+        return desc;
     }
-}
+     // 确保coarse_desc在CPU上且连续
+    torch::Tensor coarse_desc_cpu = descriptors.cpu().contiguous();
+    
+    // 1. 构建采样点 [2, N]
+    torch::Tensor pts = torch::zeros({2, (int)keypoints.size()}, torch::kFloat32);
+    auto pts_acc = pts.accessor<float,2>();
+    
+    for (size_t i = 0; i < keypoints.size(); i++) {
+        pts_acc[0][i] = keypoints[i].pt.x;
+        pts_acc[1][i] = keypoints[i].pt.y;
+    }
+    
+    // 2. 归一化到[-1, 1]（使用推断的原始图像尺寸）
+    pts[0] = pts[0] / (original_W / 2.0f) - 1.0f;
+    pts[1] = pts[1] / (original_H / 2.0f) - 1.0f;
+    
+    // 3. 重塑为grid_sample需要的格式 [1, 1, N, 2]
+    torch::Tensor samp_pts = pts.transpose(0, 1).contiguous();
+    samp_pts = samp_pts.view({1, 1, -1, 2}).to(torch::kFloat32);
+    
+    // 4. 双线性采样
+    torch::Tensor sampled = torch::grid_sampler(
+        coarse_desc_cpu,  // input
+        samp_pts,         // grid
+        0,                 // interpolation mode: 0 = bilinear, 1 = nearest
+        0,                 // padding mode: 0 = zeros, 1 = border, 2 = reflection
+        false              // align_corners
+    );
+    
+    // 5. 重塑并L2归一化
+    sampled = sampled.reshape({D, (int)keypoints.size()});
+    torch::Tensor norm = torch::norm(sampled, 2, 0, true);
+    sampled = sampled / (norm + 1e-8);
+    
+    // 6. 转换为cv::Mat
+    sampled = sampled.contiguous();
+    auto sampled_acc = sampled.accessor<float,2>();
+    
+    for (int i = 0; i < (int)keypoints.size(); i++) {
+        float* desc_row = desc.ptr<float>(i);
+        for (int d = 0; d < D; d++) {
+            desc_row[d] = sampled_acc[d][i];
+        }
+    }
     
     return desc;
 }
@@ -229,8 +289,6 @@ void SuperPointExtractor::ComputePyramid(cv::Mat image)
         float scale = mvInvScaleFactors[level];
         cv::Size sz(cvRound((float)image.cols*scale), cvRound((float)image.rows*scale));
         cv::resize(image, mvImagePyramid[level], sz, 0, 0, cv::INTER_LINEAR);
-        cv::imshow("org GrayImage", mvImagePyramid[level]);
-        cv::waitKey(0);
     }
 }
 

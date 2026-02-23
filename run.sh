@@ -1,0 +1,1 @@
+./Examples/RGB-D/rgbd_tum ./Vocabulary/ORBvoc.txt ./Examples/RGB-D/TUM2.yaml ./Examples/RGB-D/rgbd_dataset_freiburg2_desk ./Examples/RGB-D/rgbd_dataset_freiburg2_desk/associations.txt

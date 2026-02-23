@@ -20,6 +20,7 @@
 #include "Tracking.h"
 
 #include "ORBmatcher.h"
+#include "SuperPointMatcher.h"
 #include "FrameDrawer.h"
 #include "Converter.h"
 #include "G2oTypes.h"
@@ -29,6 +30,7 @@
 #include "MLPnPsolver.h"
 #include "GeometricTools.h"
 #include <iostream>
+
 
 #include <mutex>
 #include <chrono>
@@ -2155,7 +2157,7 @@ void Tracking::Track()
         {
             if(bOK)
             {
-                
+                //如果对当前帧有一个初始的位姿判断，Track local map(暂时没有想到合适的翻译)
                 bOK = TrackLocalMap();
             }
             if(!bOK)
@@ -2769,8 +2771,8 @@ bool Tracking::TrackReferenceKeyFrame()
 
     // We perform first an ORB matching with the reference keyframe
     // If enough matches are found we setup a PnP solver
-    ORBmatcher matcher(0.7,true);
-
+    //ORBmatcher matcher(0.7,true);
+    SuperPointMatcher matcher(0.7, true);
     //vpMapPointMatches的index对应的是mCurrentFrame中特征点的索引，存放是的阈值匹配的地图点
     vector<MapPoint*> vpMapPointMatches;
 
@@ -2830,9 +2832,13 @@ bool Tracking::TrackReferenceKeyFrame()
 
 void Tracking::UpdateLastFrame()
 {
+    //根据参考关键帧更新上一帧位姿
     // Update pose according to reference keyframe
+    //获取上一帧的参考关键帧
     KeyFrame* pRef = mLastFrame.mpReferenceKF;
+    //Tlr参考关键帧到上一帧的变换矩阵
     Sophus::SE3f Tlr = mlRelativeFramePoses.back();
+    //根据关键帧更新当前帧位姿
     mLastFrame.SetPose(Tlr * pRef->GetPose());
 
     if(mnLastKeyFrameId==mLastFrame.mnId || mSensor==System::MONOCULAR || mSensor==System::IMU_MONOCULAR || !mbOnlyTracking)
@@ -2840,7 +2846,9 @@ void Tracking::UpdateLastFrame()
 
     // Create "visual odometry" MapPoints
     // We sort points according to their measured depth by the stereo/RGB-D sensor
+    //pair first是当前特征点的Depth, second是特征点索引
     vector<pair<float,int> > vDepthIdx;
+    //获取上一帧的特征点数量
     const int Nfeat = mLastFrame.Nleft == -1? mLastFrame.N : mLastFrame.Nleft;
     vDepthIdx.reserve(Nfeat);
     for(int i=0; i<Nfeat;i++)
@@ -2855,11 +2863,13 @@ void Tracking::UpdateLastFrame()
     if(vDepthIdx.empty())
         return;
 
+    //按照深度排序
     sort(vDepthIdx.begin(),vDepthIdx.end());
 
     // We insert all close points (depth<mThDepth)
     // If less than 100 close points, we insert the 100 closest ones.
     int nPoints = 0;
+    //j是排序后的特征点索引i是原始帧中特征点的索引
     for(size_t j=0; j<vDepthIdx.size();j++)
     {
         int i = vDepthIdx[j].second;
@@ -2868,15 +2878,18 @@ void Tracking::UpdateLastFrame()
 
         MapPoint* pMP = mLastFrame.mvpMapPoints[i];
 
+        //如果当前的特征点没有对应的地图点
+        //创建一个新的地图点
         if(!pMP)
             bCreateNew = true;
+        //另外如果当前地图点的观测帧数小于1，创建一个新的地图点
         else if(pMP->Observations()<1)
             bCreateNew = true;
 
         if(bCreateNew)
         {
             Eigen::Vector3f x3D;
-
+            //rgbd反投影获得地图点世界坐标
             if(mLastFrame.Nleft == -1){
                 mLastFrame.UnprojectStereo(i, x3D);
             }
@@ -2904,11 +2917,13 @@ void Tracking::UpdateLastFrame()
 bool Tracking::TrackWithMotionModel()
 {
 
-    ORBmatcher matcher(0.9,true);
+    //ORBmatcher matcher(0.9,true);
+    SuperPointMatcher matcher(0.9, true);
 
     // Update last frame pose according to its reference keyframe
     // Create "visual odometry" points if in Localization Mode
-    //更新上一帧的位姿
+    //根据上一帧的参考关键帧更新上一帧位姿
+    //并且构建100个临时地图点
     UpdateLastFrame();
 
     if (mpAtlas->isImuInitialized() && (mCurrentFrame.mnId>mnLastRelocFrameId+mnFramesToResetIMU))
@@ -3007,9 +3022,11 @@ bool Tracking::TrackLocalMap()
 
     // We have an estimation of the camera pose and some map points tracked in the frame.
     // We retrieve the local map and try to find matches to points in the local map.
+    //记录Track过的帧数
     mTrackedFr++;
 
 
+    //更新局部关键帧和地图点
     UpdateLocalMap();
     SearchLocalPoints();
 
@@ -3405,13 +3422,16 @@ void Tracking::SearchLocalPoints()
         MapPoint* pMP = *vit;
         if(pMP)
         {
+            //剔除当前帧坏点
             if(pMP->isBad())
             {
                 *vit = static_cast<MapPoint*>(NULL);
             }
             else
             {
+                //增加被观测数
                 pMP->IncreaseVisible();
+                //更新最近观测到当前地图点的关键帧
                 pMP->mnLastFrameSeen = mCurrentFrame.mnId;
                 pMP->mbTrackInView = false;
                 pMP->mbTrackInViewR = false;
@@ -3426,6 +3446,7 @@ void Tracking::SearchLocalPoints()
     {
         MapPoint* pMP = *vit;
 
+        //如果当前地图点已经被当前帧观测就略过
         if(pMP->mnLastFrameSeen == mCurrentFrame.mnId)
             continue;
         if(pMP->isBad())
@@ -3444,7 +3465,9 @@ void Tracking::SearchLocalPoints()
 
     if(nToMatch>0)
     {
-        ORBmatcher matcher(0.8);
+        // ORBmatcher matcher(0.8);
+        //替换为SuperPointMatcher
+        SuperPointMatcher matcher(0.8);
         int th = 1;
         if(mSensor==System::RGBD || mSensor==System::IMU_RGBD)
             th=3;
@@ -3474,6 +3497,7 @@ void Tracking::SearchLocalPoints()
 void Tracking::UpdateLocalMap()
 {
     // This is for visualization
+    //更新参考地图点
     mpAtlas->SetReferenceMapPoints(mvpLocalMapPoints);
 
     // Update
@@ -3514,6 +3538,7 @@ void Tracking::UpdateLocalPoints()
 void Tracking::UpdateLocalKeyFrames()
 {
     // Each map point vote for the keyframes in which it has been observed
+    //遍历当前帧的地图点，记录所有能观测到当前帧地图点的关键帧
     map<KeyFrame*,int> keyframeCounter;
     //当前子地图未初始化或者当前帧距离上一次重定位不久
     if(!mpAtlas->isImuInitialized() || (mCurrentFrame.mnId<mnLastRelocFrameId+2))
@@ -3525,12 +3550,15 @@ void Tracking::UpdateLocalKeyFrames()
             {
                 if(!pMP->isBad())
                 {
+                    //记录观测到当前帧中当前地图点的关键帧
+                    //KeyFrameCounter first是KeyFrame的指针，second是记录和当前帧的共视地图点数量
                     const map<KeyFrame*,tuple<int,int>> observations = pMP->GetObservations();
                     for(map<KeyFrame*,tuple<int,int>>::const_iterator it=observations.begin(), itend=observations.end(); it!=itend; it++)
                         keyframeCounter[it->first]++;
                 }
                 else
                 {
+                    //剔除坏点
                     mCurrentFrame.mvpMapPoints[i]=NULL;
                 }
             }
@@ -3538,6 +3566,7 @@ void Tracking::UpdateLocalKeyFrames()
     }
     else
     {
+        //遍历上一帧的特征点
         for(int i=0; i<mLastFrame.N; i++)
         {
             // Using lastframe since current frame has not matches yet
@@ -3548,7 +3577,7 @@ void Tracking::UpdateLocalKeyFrames()
                     continue;
                 if(!pMP->isBad())
                 {
-                    //统计和上一帧有共视地图点的关键帧
+                    //统计上一帧和关键帧的共视地图点数量
                     const map<KeyFrame*,tuple<int,int>> observations = pMP->GetObservations();
                     for(map<KeyFrame*,tuple<int,int>>::const_iterator it=observations.begin(), itend=observations.end(); it!=itend; it++)
                         keyframeCounter[it->first]++;
@@ -3566,10 +3595,12 @@ void Tracking::UpdateLocalKeyFrames()
     int max=0;
     KeyFrame* pKFmax= static_cast<KeyFrame*>(NULL);
 
+    //清空局部关键帧列表
     mvpLocalKeyFrames.clear();
     mvpLocalKeyFrames.reserve(3*keyframeCounter.size());
 
     // All keyframes that observe a map point are included in the local map. Also check which keyframe shares most points
+    //统计与当前帧共视点最多的关键帧
     for(map<KeyFrame*,int>::const_iterator it=keyframeCounter.begin(), itEnd=keyframeCounter.end(); it!=itEnd; it++)
     {
         KeyFrame* pKF = it->first;

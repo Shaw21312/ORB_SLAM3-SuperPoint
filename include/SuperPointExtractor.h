@@ -22,7 +22,7 @@ public:
                        int nfeatures,
                        float scaleFactor,
                        int nlevels,
-                       float confidence_threshold = 0.015f);
+                       float confidence_threshold = 0.07f);
     
     ~SuperPointExtractor() {}
 
